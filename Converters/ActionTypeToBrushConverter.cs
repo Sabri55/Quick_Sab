@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Windows.Data;
 using System.Windows.Media;
@@ -10,13 +11,35 @@ namespace Quick_Sab.Converters
     /// <summary>ActionType -> SolidColorBrush using the colours from the configuration.</summary>
     public class ActionTypeToBrushConverter : IValueConverter
     {
+        // One frozen brush per action type, rebuilt only when the configuration changes.
+        // The converter runs for every suggestion row (twice) and every chip, so parsing the
+        // hex string each time was a measurable part of the list refresh cost.
+        private static readonly Dictionary<ActionType, Brush> Cache = new Dictionary<ActionType, Brush>();
+        private static readonly object CacheLock = new object();
+
+        static ActionTypeToBrushConverter()
+        {
+            ConfigService.ConfigChanged += InvalidateCache;
+        }
+
+        public static void InvalidateCache()
+        {
+            lock (CacheLock) Cache.Clear();
+        }
+
         public static Brush GetBrush(ActionType type)
         {
-            var colors = ConfigService.Current?.Colors;
-            var name = type.ToString();
-            string hex = null;
-            if (colors != null) colors.TryGetValue(name, out hex);
-            return BrushFromHex(hex, Colors.Gray);
+            lock (CacheLock)
+            {
+                if (Cache.TryGetValue(type, out var cached)) return cached;
+
+                var colors = ConfigService.Current?.Colors;
+                string hex = null;
+                if (colors != null) colors.TryGetValue(type.ToString(), out hex);
+                var brush = BrushFromHex(hex, Colors.Gray);
+                Cache[type] = brush;
+                return brush;
+            }
         }
 
         public static Brush BrushFromHex(string hex, Color fallback)

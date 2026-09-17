@@ -31,14 +31,23 @@ namespace Quick_Sab.Views
             public PanelVm Panel { get; set; }
         }
 
-        private readonly ObservableCollection<ActionItem> _suggestions = new ObservableCollection<ActionItem>();
-        private readonly ObservableCollection<PanelVm> _panels = new ObservableCollection<PanelVm>();
+        private readonly BulkObservableCollection<ActionItem> _suggestions = new BulkObservableCollection<ActionItem>();
+        private readonly BulkObservableCollection<PanelVm> _panels = new BulkObservableCollection<PanelVm>();
 
         private HotkeyManager _hotkey;
         private WinForms.NotifyIcon _tray;
         private bool _exiting;
         private bool _suppressHide;
         private bool _refreshingRepos;
+
+        /// <summary>Filter text the suggestion list was last built for (null = must rebuild).</summary>
+        private string _suggestionsFilter;
+
+        // Item index: configured actions + named scripts, built once per configuration version.
+        // Before, every key lookup and every keystroke rebuilt this list from scratch, so the
+        // panel refresh alone was O(pinned keys × items) and grew quadratically with the config.
+        private static List<ActionItem> _allItems;
+        private static Dictionary<string, ActionItem> _itemsByKey;
 
         public MainWindow()
         {
@@ -65,8 +74,10 @@ namespace Quick_Sab.Views
 
         public void ShowLauncher()
         {
-            FilterBox.Text = "";
-            UpdateSuggestions();
+            // Clearing the text triggers TextChanged -> UpdateSuggestions; when it is already
+            // empty the list is still valid and only the selection needs resetting.
+            if (!string.IsNullOrEmpty(FilterBox.Text)) FilterBox.Text = "";
+            else ResetSelection();
 
             if (!IsVisible) Show();
             WindowState = WindowState.Normal;
@@ -156,17 +167,21 @@ namespace Quick_Sab.Views
             var cfg = ConfigService.Current;
             HotkeyLabel.Text = cfg.Hotkey?.ToString() ?? "";
 
-            _panels.Clear();
+            InvalidateItemIndex();
+            var byKey = ItemsByKey();
+
+            var panels = new List<PanelVm>(cfg.Panels.Count);
             foreach (var panel in cfg.Panels)
             {
                 var vm = new PanelVm { Panel = panel };
                 foreach (var key in panel.Keys)
                 {
-                    var item = FindByKey(key);
-                    if (item != null) vm.Items.Add(new PinVm { Item = item, Panel = vm });
+                    if (key != null && byKey.TryGetValue(key, out var item))
+                        vm.Items.Add(new PinVm { Item = item, Panel = vm });
                 }
-                _panels.Add(vm);
+                panels.Add(vm);
             }
+            _panels.ReplaceAll(panels);
 
             _refreshingRepos = true;
             try
@@ -185,7 +200,7 @@ namespace Quick_Sab.Views
             }
             CurrentGitRepo = GitRepoCombo.SelectedItem as GitRepo;
 
-            UpdateSuggestions();
+            UpdateSuggestions(force: true);
         }
 
         private void ApplyHotkey()
@@ -199,11 +214,21 @@ namespace Quick_Sab.Views
             }
         }
 
-        /// <summary>Configured actions plus the named scripts wrapped as Script-typed actions.</summary>
+        /// <summary>Drops the cached item index; it is rebuilt on the next AllItems / ItemsByKey call.</summary>
+        private static void InvalidateItemIndex()
+        {
+            _allItems = null;
+            _itemsByKey = null;
+        }
+
+        /// <summary>Configured actions plus the named scripts wrapped as Script-typed actions (cached).</summary>
         private static List<ActionItem> AllItems()
         {
+            if (_allItems != null) return _allItems;
+
             var cfg = ConfigService.Current;
-            var list = new List<ActionItem>(cfg.Items);
+            var list = new List<ActionItem>(cfg.Items.Count + cfg.Scripts.Count);
+            list.AddRange(cfg.Items);
             foreach (var s in cfg.Scripts)
             {
                 if (string.IsNullOrWhiteSpace(s.Name)) continue;
@@ -218,13 +243,28 @@ namespace Quick_Sab.Views
                     ScriptShell = s.Shell
                 });
             }
+            _allItems = list;
             return list;
+        }
+
+        /// <summary>Case-insensitive key -> item index (first occurrence wins, like the old FirstOrDefault).</summary>
+        private static Dictionary<string, ActionItem> ItemsByKey()
+        {
+            if (_itemsByKey != null) return _itemsByKey;
+
+            var dict = new Dictionary<string, ActionItem>(StringComparer.OrdinalIgnoreCase);
+            foreach (var i in AllItems())
+            {
+                if (i.Key == null) continue;
+                if (!dict.ContainsKey(i.Key)) dict.Add(i.Key, i);
+            }
+            _itemsByKey = dict;
+            return dict;
         }
 
         private static ActionItem FindByKey(string key)
         {
-            return AllItems().FirstOrDefault(
-                i => string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase));
+            return key != null && ItemsByKey().TryGetValue(key, out var item) ? item : null;
         }
 
         private void Config_Click(object sender, RoutedEventArgs e)
@@ -277,9 +317,16 @@ namespace Quick_Sab.Views
             UpdateSuggestions();
         }
 
-        private void UpdateSuggestions()
+        private void UpdateSuggestions(bool force = false)
         {
             var text = (FilterBox.Text ?? "").Trim();
+            if (!force && text == _suggestionsFilter)
+            {
+                ResetSelection();
+                return;
+            }
+            _suggestionsFilter = text;
+
             var items = AllItems();
 
             IEnumerable<ActionItem> result;
@@ -289,19 +336,29 @@ namespace Quick_Sab.Views
             }
             else
             {
-                // Priority: key starts with > key contains > description / value contains
-                var starts = items.Where(i => (i.Key ?? "").StartsWith(text, StringComparison.OrdinalIgnoreCase));
-                var contains = items.Where(i => !(i.Key ?? "").StartsWith(text, StringComparison.OrdinalIgnoreCase)
-                                             && (i.Key ?? "").IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0);
-                var other = items.Where(i => (i.Key ?? "").IndexOf(text, StringComparison.OrdinalIgnoreCase) < 0
-                                          && ((i.Description ?? "").IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0
-                                           || (i.Value ?? "").IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0));
-                result = starts.Concat(contains).Concat(other);
+                // Priority: key starts with (0) > key contains (1) > description / value contains (2).
+                // Single pass over the items, then a stable sort by rank (keeps config order within a rank).
+                const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+                var ranked = new List<KeyValuePair<int, ActionItem>>();
+                foreach (var i in items)
+                {
+                    var key = i.Key ?? "";
+                    int rank;
+                    if (key.StartsWith(text, cmp)) rank = 0;
+                    else if (key.IndexOf(text, cmp) >= 0) rank = 1;
+                    else if ((i.Description ?? "").IndexOf(text, cmp) >= 0 || (i.Value ?? "").IndexOf(text, cmp) >= 0) rank = 2;
+                    else continue;
+                    ranked.Add(new KeyValuePair<int, ActionItem>(rank, i));
+                }
+                result = ranked.OrderBy(p => p.Key).Select(p => p.Value); // OrderBy is stable
             }
 
-            _suggestions.Clear();
-            foreach (var i in result) _suggestions.Add(i);
+            _suggestions.ReplaceAll(result);
+            ResetSelection();
+        }
 
+        private void ResetSelection()
+        {
             if (_suggestions.Count > 0)
             {
                 SuggestionList.SelectedIndex = 0;
@@ -613,6 +670,169 @@ namespace Quick_Sab.Views
             if (idx < 0 || target < 0 || target >= cfg.Panels.Count) return;
             cfg.Panels.Move(idx, target);
             ConfigService.Save(cfg);
+        }
+
+        // ------------------------------------------------------------------
+        // Drag & drop: reorder chips inside a panel (or move them to another
+        // panel) and reorder the panels themselves by dragging their header.
+        // ------------------------------------------------------------------
+
+        private const string PinFormat = "Quick_Sab.PinVm";
+        private const string PanelFormat = "Quick_Sab.PanelVm";
+
+        private Point _dragStart;
+        private object _dragCandidate;   // PinVm or PanelVm pressed but not yet dragged
+
+        private static int IndexOfKey(IList<string> keys, string key)
+        {
+            for (var i = 0; i < keys.Count; i++)
+                if (string.Equals(keys[i], key, StringComparison.OrdinalIgnoreCase)) return i;
+            return -1;
+        }
+
+        /// <summary>Insert position in <paramref name="dst"/>.Panel.Keys for a drop on <paramref name="target"/>
+        /// (before it, or after it when the pointer is on its right half). -1 = append.</summary>
+        private static int DropIndex(PanelVm dst, PinVm target, DragEventArgs e, FrameworkElement chip)
+        {
+            if (target == null) return -1;
+            var idx = IndexOfKey(dst.Panel.Keys, target.Item.Key);
+            if (idx < 0) return -1;
+            var after = e.GetPosition(chip).X > chip.ActualWidth / 2;
+            return after ? idx + 1 : idx;
+        }
+
+        private static void MovePin(PinVm source, PanelVm dstVm, int keyIndex)
+        {
+            if (source == null || dstVm == null) return;
+            var src = source.Panel.Panel;
+            var dst = dstVm.Panel;
+            var key = source.Item.Key;
+
+            var srcIdx = IndexOfKey(src.Keys, key);
+            if (srcIdx < 0) return;
+
+            if (ReferenceEquals(src, dst))
+            {
+                var target = keyIndex < 0 ? dst.Keys.Count - 1 : keyIndex;
+                if (target > srcIdx) target--; // the removal shifts everything after the source
+                target = Math.Max(0, Math.Min(dst.Keys.Count - 1, target));
+                if (target == srcIdx) return;
+                src.Keys.Move(srcIdx, target);
+            }
+            else
+            {
+                src.Keys.RemoveAt(srcIdx);
+                if (IndexOfKey(dst.Keys, key) < 0)
+                {
+                    var target = keyIndex < 0 || keyIndex > dst.Keys.Count ? dst.Keys.Count : keyIndex;
+                    dst.Keys.Insert(target, key);
+                }
+            }
+
+            ConfigService.Save(ConfigService.Current);
+        }
+
+        private static void MovePanelTo(PanelVm source, PanelVm target)
+        {
+            if (source == null || target == null || ReferenceEquals(source, target)) return;
+            var cfg = ConfigService.Current;
+            var from = cfg.Panels.IndexOf(source.Panel);
+            var to = cfg.Panels.IndexOf(target.Panel);
+            if (from < 0 || to < 0 || from == to) return;
+            cfg.Panels.Move(from, to);
+            ConfigService.Save(cfg);
+        }
+
+        private void Drag_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            _dragStart = e.GetPosition(null);
+            _dragCandidate = (sender as FrameworkElement)?.DataContext;
+        }
+
+        private void Drag_PreviewMouseMove(object sender, MouseEventArgs e)
+        {
+            if (_dragCandidate == null || e.LeftButton != MouseButtonState.Pressed) return;
+            if (!(sender is FrameworkElement fe) || !ReferenceEquals(fe.DataContext, _dragCandidate)) return;
+
+            var delta = e.GetPosition(null) - _dragStart;
+            if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+
+            var payload = _dragCandidate;
+            _dragCandidate = null;
+
+            var data = new DataObject();
+            if (payload is PinVm) data.SetData(PinFormat, payload);
+            else if (payload is PanelVm) data.SetData(PanelFormat, payload);
+            else return;
+
+            // Starting a drag releases the mouse capture held by the chip button, so a drag
+            // never fires the button's Click (the action is not executed by accident).
+            _suppressHide = true;
+            fe.Opacity = 0.45;
+            try { DragDrop.DoDragDrop(fe, data, DragDropEffects.Move); }
+            finally
+            {
+                fe.Opacity = 1;
+                _suppressHide = false;
+            }
+        }
+
+        private static void ShowDropIndicator(Border chip, DragEventArgs e)
+        {
+            var after = e.GetPosition(chip).X > chip.ActualWidth / 2;
+            chip.BorderBrush = Brushes.White;
+            chip.BorderThickness = after ? new Thickness(0, 0, 3, 0) : new Thickness(3, 0, 0, 0);
+        }
+
+        private static void HideDropIndicator(Border chip)
+        {
+            chip.BorderThickness = new Thickness(0);
+        }
+
+        private void Chip_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = DragDropEffects.None;
+            if (e.Data.GetDataPresent(PinFormat) && sender is Border chip)
+            {
+                e.Effects = DragDropEffects.Move;
+                ShowDropIndicator(chip, e);
+            }
+            e.Handled = true;
+        }
+
+        private void Chip_DragLeave(object sender, DragEventArgs e)
+        {
+            if (sender is Border chip) HideDropIndicator(chip);
+        }
+
+        private void Chip_Drop(object sender, DragEventArgs e)
+        {
+            if (!(sender is Border chip)) return;
+            HideDropIndicator(chip);
+            e.Handled = true;
+
+            if (!(e.Data.GetData(PinFormat) is PinVm source) || !(chip.DataContext is PinVm target)) return;
+            MovePin(source, target.Panel, DropIndex(target.Panel, target, e, chip));
+        }
+
+        /// <summary>Drop on the empty area of a panel (or on its header): append to that panel.</summary>
+        private void Panel_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effects = e.Data.GetDataPresent(PinFormat) || e.Data.GetDataPresent(PanelFormat)
+                ? DragDropEffects.Move
+                : DragDropEffects.None;
+            e.Handled = true;
+        }
+
+        private void Panel_Drop(object sender, DragEventArgs e)
+        {
+            e.Handled = true;
+            var target = PanelFrom(sender);
+            if (target == null) return;
+
+            if (e.Data.GetData(PinFormat) is PinVm pin) MovePin(pin, target, -1);
+            else if (e.Data.GetData(PanelFormat) is PanelVm panel) MovePanelTo(panel, target);
         }
 
         // ------------------------------------------------------------------

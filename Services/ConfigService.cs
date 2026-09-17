@@ -34,8 +34,15 @@ namespace Quick_Sab.Services
             {
                 if (File.Exists(ConfigPath))
                 {
-                    var json = File.ReadAllText(ConfigPath);
-                    Current = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? CreateDefault();
+                    // Deserialize straight from the stream: no intermediate string copy of a
+                    // (potentially large) config.json and no second UTF-16 decoding pass.
+                    AppConfig loaded;
+                    using (var stream = new FileStream(ConfigPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                               bufferSize: 64 * 1024, FileOptions.SequentialScan))
+                    {
+                        loaded = JsonSerializer.Deserialize<AppConfig>(stream, Options);
+                    }
+                    Current = loaded ?? CreateDefault();
                     if (Normalize(Current))
                         Save(Current); // persist the migrated format right away
                 }
@@ -61,8 +68,17 @@ namespace Quick_Sab.Services
         {
             Normalize(config);
             Directory.CreateDirectory(ConfigDirectory);
-            var json = JsonSerializer.Serialize(config, Options);
-            File.WriteAllText(ConfigPath, json);
+
+            // Write to a temp file then swap it in: the serializer streams directly to disk
+            // (no big intermediate string) and a crash mid-write can never truncate config.json.
+            var tmp = ConfigPath + ".tmp";
+            using (var stream = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 64 * 1024))
+            {
+                JsonSerializer.Serialize(stream, config, Options);
+            }
+            if (File.Exists(ConfigPath)) File.Replace(tmp, ConfigPath, null);
+            else File.Move(tmp, ConfigPath);
+
             Current = config;
             ConfigChanged?.Invoke();
         }
@@ -74,8 +90,11 @@ namespace Quick_Sab.Services
         public static bool Normalize(AppConfig c)
         {
             var migrated = false;
+            AppConfig defaults = null; // built lazily, only when something is missing
+            AppConfig Defaults() => defaults ??= CreateDefault();
+
             c.Hotkey ??= new HotkeyConfig();
-            c.Colors ??= CreateDefault().Colors;
+            c.Colors ??= Defaults().Colors;
             c.GitRepos ??= new ObservableCollection<GitRepo>();
             c.CurrentGitRepo ??= "";
             c.Crypto ??= new CryptoConfig();
@@ -89,7 +108,7 @@ namespace Quick_Sab.Services
             foreach (var name in new[] { "Share", "Web", "Command", "Script" })
             {
                 if (!c.Colors.ContainsKey(name))
-                    c.Colors[name] = CreateDefault().Colors[name];
+                    c.Colors[name] = Defaults().Colors[name];
             }
 
             foreach (var p in c.Panels)

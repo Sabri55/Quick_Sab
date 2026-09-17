@@ -11,6 +11,12 @@
     <RootNamespace>Quick_Sab</RootNamespace>
     <LangVersion>latest</LangVersion>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <Version>1.4.0</Version>
+
+    <!-- Startup: pre-compile to native code on publish (no JIT of WPF/app code at launch) -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <TieredPGO>true</TieredPGO>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
   </PropertyGroup>
 
 </Project>

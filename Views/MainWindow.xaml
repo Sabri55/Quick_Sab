@@ -149,9 +149,13 @@
                         <ItemsControl x:Name="PanelsList">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <StackPanel Margin="0,4,0,4">
-                                        <!-- Panel header -->
-                                        <Grid Margin="0,0,0,4" Background="Transparent">
+                                    <StackPanel Margin="0,4,0,4" Background="Transparent"
+                                                AllowDrop="True" DragOver="Panel_DragOver" Drop="Panel_Drop">
+                                        <!-- Panel header (drag it to reorder the panels) -->
+                                        <Grid Margin="0,0,0,4" Background="Transparent" Cursor="SizeAll"
+                                              ToolTip="Drag to reorder panels · right-click for more"
+                                              PreviewMouseLeftButtonDown="Drag_PreviewMouseLeftButtonDown"
+                                              PreviewMouseMove="Drag_PreviewMouseMove">
                                             <Grid.ContextMenu>
                                                 <ContextMenu>
                                                     <MenuItem Header="Rename panel..." Click="RenamePanel_Click" />
@@ -186,8 +190,14 @@
                                             </ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
+                                                    <!-- Chip: drag to reorder within the panel or drop it onto another panel -->
                                                     <Border Background="{Binding Item.Type, Converter={StaticResource TypeBrush}}"
-                                                            CornerRadius="14" Margin="0,0,8,8" ToolTip="{Binding Item.Value}">
+                                                            CornerRadius="14" Margin="0,0,8,8" ToolTip="{Binding Item.Value}"
+                                                            BorderThickness="0"
+                                                            AllowDrop="True"
+                                                            PreviewMouseLeftButtonDown="Drag_PreviewMouseLeftButtonDown"
+                                                            PreviewMouseMove="Drag_PreviewMouseMove"
+                                                            DragOver="Chip_DragOver" DragLeave="Chip_DragLeave" Drop="Chip_Drop">
                                                         <StackPanel Orientation="Horizontal">
                                                             <Button Style="{StaticResource ChipButton}" Content="{Binding Item.Key}" Click="Pinned_Click" />
                                                             <Button Style="{StaticResource ChipCloseButton}" Content="✕" ToolTip="Unpin" Click="Unpin_Click" />
@@ -196,7 +206,7 @@
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
-                                        <TextBlock Text="Empty — use the 📌 button on a suggestion to pin a shortcut here."
+                                        <TextBlock Text="Empty — use the 📌 button on a suggestion to pin a shortcut here, or drop a chip."
                                                    FontSize="11" FontStyle="Italic" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,6">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">

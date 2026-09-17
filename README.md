@@ -28,7 +28,8 @@ The app lives in the notification area (tray icon). Left click = show / hide, ri
 
 - Each suggestion row has a 📌 button: it opens a menu listing the panels (checked = already pinned there). Click a panel to pin / unpin, or *Pin to a new panel...*.
 - Every pinned chip has a ✕ to unpin it.
-- *＋ New panel* creates a named panel. Each panel header has ✎ (rename) and ✕ (delete); right-click the header for *Move up / Move down*.
+- Drag a chip to reorder it inside its panel (drop on the left / right half of another chip), or drop it on another panel (its header or empty area) to move it there.
+- *＋ New panel* creates a named panel. Each panel header has ✎ (rename) and ✕ (delete); drag the header onto another panel to reorder the panels, or right-click it for *Move up / Move down*.
 - Panels can also be managed in *Settings → Panels*.
 
 ## Action types
