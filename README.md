@@ -1,6 +1,6 @@
 # Quick_Sab
 
-Quick_Sab is a keyboard-first launcher for Windows (WPF, .NET 6). Press a global hotkey, type a few letters, hit `Enter`: it opens a folder, a URL, runs a command or a multi-line script. On top of the launcher it bundles a few daily developer tools: pinned panels of favourite shortcuts, a git repository picker, `{{variables}}` usable everywhere, an AES encrypt / decrypt window and a package comparison / update tool between two folders.
+Quick_Sab is a keyboard-first launcher for Windows (WPF, .NET 8). Press a global hotkey, type a few letters, hit `Enter`: it opens a folder, a URL, runs a command or a multi-line script. On top of the launcher it bundles a few daily developer tools: pinned panels of favourite shortcuts, a git repository picker, `{{variables}}` usable everywhere, an AES encrypt / decrypt window and a package comparison / update tool between two folders.
 
 Everything is stored in a single JSON file, editable from the built-in settings window or by hand.
 
@@ -23,12 +23,12 @@ Everything is stored in a single JSON file, editable from the built-in settings 
 
 ## Install and run
 
-Requirements: Windows 10 / 11 and the .NET 6 Desktop Runtime (or the SDK to build).
+Requirements: Windows 10 / 11 and the .NET 8 Desktop Runtime (or the SDK to build).
 
 ```powershell
 # Development build
 dotnet build
-.\bin\Debug\net6.0-windows\Quick_Sab.exe
+.\bin\Debug\net8.0-windows\Quick_Sab.exe
 
 # Optimised build (ReadyToRun, faster startup)
 dotnet publish -c Release -r win-x64 --self-contained false -o publish
